@@ -1,6 +1,12 @@
 const { Client, GatewayIntentBits, Collection, EmbedBuilder } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
+const express = require("express");
+const app = express();
+const controlRoute = require("./routes/control");
+
+app.use(express.json());
+app.use("/control", controlRoute(client));
 
 const client = new Client({
   intents: [
@@ -106,3 +112,8 @@ const http = require('http');
 http.createServer((req, res) => res.end('SkyCord is online!')).listen(8080);
 require('dotenv').config();
 client.login(process.env.DISCORD_TOKEN);
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+    console.log("Control server running on " + PORT);
+});
