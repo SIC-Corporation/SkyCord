@@ -38,7 +38,8 @@ STATE
 
 client.commands = new Collection();
 client.activeCalls = new Map();
-client.PREFIX = "sd.";
+client.PREFIX = process.env.PREFIX || "sd.";
+client.OWNER_ID = process.env.OWNER_ID || "1101862076839886971";
 
 /*
 ==========================
@@ -59,43 +60,46 @@ const controlRoute = express.Router();
 
 controlRoute.post("/", async (req, res) => {
   try {
+    // Fail closed: if BOOTLOADER_KEY is missing, nothing is authorized.
+    const key = process.env.BOOTLOADER_KEY;
     const auth = req.headers.authorization;
 
-    if (auth !== `Bearer ${process.env.BOOTLOADER_KEY}`) {
-      return res.status(401).json({ error: "Unauthorized" });
+    if (!key || auth !== `Bearer ${key}`) {
+      return res.status(401).json({ ok: false, success: false, error: "Unauthorized" });
     }
 
-    const { command, enabled } = req.body;
+    const { command, enabled } = req.body || {};
+    const on = Boolean(enabled);
 
-    if (command === "maintenance") {
-      maintenance = enabled;
+    if (command === "maintenance" || command === "globalMaintenance" || command === "localMaintenance") {
+      maintenance = on;
 
       await client.user.setPresence({
-        status: enabled ? "idle" : "online",
+        status: on ? "idle" : "online",
         activities: [{
-          name: enabled ? "🚧 Maintenance" : "Skycord",
+          name: on ? "🚧 Maintenance" : "Skycord",
           type: 0
         }]
       });
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, success: true, command });
     }
 
-    if (command === "stopservices") {
-      servicesStopped = enabled;
+    if (command === "stopservices" || command === "stopServices") {
+      servicesStopped = on;
 
       await client.user.setPresence({
-        status: enabled ? "dnd" : "online",
+        status: on ? "dnd" : "online",
         activities: [{
-          name: enabled ? "⛔ Disabled" : "Skycord",
+          name: on ? "⛔ Disabled" : "Skycord",
           type: 0
         }]
       });
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, success: true, command });
     }
 
-    if (command === "startservices") {
+    if (command === "startservices" || command === "startServices") {
       maintenance = false;
       servicesStopped = false;
 
@@ -107,10 +111,28 @@ controlRoute.post("/", async (req, res) => {
         }]
       });
 
-      return res.json({ ok: true });
+      return res.json({ ok: true, success: true, command });
     }
 
-    return res.status(400).json({ error: "Unknown command" });
+    if (command === "setprefix") {
+      const value = req.body?.value;
+      if (typeof value !== "string" || value.length < 1 || value.length > 5) {
+        return res.status(400).json({ ok: false, success: false, error: "Invalid prefix" });
+      }
+      client.PREFIX = value;
+      return res.json({ ok: true, success: true, command, prefix: value });
+    }
+
+    if (command === "status") {
+      return res.json({
+        ok: true,
+        success: true,
+        command,
+        state: { maintenance, servicesStopped, prefix: client.PREFIX }
+      });
+    }
+
+    return res.status(400).json({ ok: false, success: false, error: "Unknown command" });
 
   } catch (err) {
     console.error(err);
@@ -168,11 +190,11 @@ MESSAGE HANDLER
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
 
-  if (maintenance && message.author.id !== process.env.OWNER_ID) {
+  if (maintenance && message.author.id !== client.OWNER_ID) {
     return message.reply("🚧 Skycord is under maintenance.");
   }
 
-  if (servicesStopped && message.author.id !== process.env.OWNER_ID) {
+  if (servicesStopped && message.author.id !== client.OWNER_ID) {
     return;
   }
 
@@ -281,3 +303,43 @@ LOGIN
 */
 
 client.login(process.env.DISCORD_TOKEN);
+
+/*
+==========================
+HEARTBEAT (MOBBY BOOTLOADER)
+==========================
+*/
+
+const BOOTLOADER_URL = (process.env.BOOTLOADER_URL || "").replace(/\/+$/, "");
+
+if (BOOTLOADER_URL) {
+  const reportHeartbeat = async () => {
+    if (!client.isReady()) return;
+
+    try {
+      await fetch(`${BOOTLOADER_URL}/heartbeat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.BOOTLOADER_KEY || ""}`,
+        },
+        body: JSON.stringify({
+          id: "skycord",
+          name: "SkyCord",
+          status: servicesStopped ? "dnd" : maintenance ? "maintenance" : "online",
+          maintenance,
+          servicesStopped,
+          prefix: client.PREFIX,
+          ping: client.ws.ping,
+          uptime: Math.floor(process.uptime()),
+          guilds: client.guilds.cache.size,
+        }),
+      });
+    } catch (err) {
+      console.error("[heartbeat]", err.message);
+    }
+  };
+
+  client.once("ready", () => reportHeartbeat());
+  setInterval(reportHeartbeat, 30000);
+}
