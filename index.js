@@ -344,7 +344,11 @@ HTTP SERVER (RENDER REQUIRED)
 ==========================
 */
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 8080;
+
+app.get("/", (req, res) => {
+  res.json({ status: "SkyCord online" });
+});
 
 app.listen(PORT, () => {
   console.log("Control server running on " + PORT);
