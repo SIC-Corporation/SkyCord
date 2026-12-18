@@ -47,8 +47,43 @@ CONTROL STATE (BOOTLOADER)
 ==========================
 */
 
-let maintenance = false;
 let servicesStopped = false;
+
+client.maintenance = {
+  active: false,
+  timed: false,
+  endsAt: null,
+  duration: null,
+  timer: null,
+  locked: false,
+};
+
+client.isMaintenanceActive = () => {
+  const mt = client.maintenance;
+  if (!mt.active) return false;
+  if (mt.timed && mt.endsAt && Date.now() >= mt.endsAt) {
+    mt.active = false;
+    mt.timed = false;
+    mt.endsAt = null;
+    mt.duration = null;
+    mt.locked = false;
+    return false;
+  }
+  return true;
+};
+
+client.syncPresence = async () => {
+  if (!client.user) return;
+  const mt = client.isMaintenanceActive();
+  const stopped = !!servicesStopped;
+  await client.user.setPresence({
+    status: stopped ? "dnd" : mt ? "idle" : "online",
+    activities: [{
+      name: stopped ? "⛔ Disabled" : mt ? "🚧 Maintenance" : "Skycord",
+      type: 0
+    }]
+  });
+};
 
 /*
 ==========================
@@ -72,15 +107,18 @@ controlRoute.post("/", async (req, res) => {
     const on = Boolean(enabled);
 
     if (command === "maintenance" || command === "globalMaintenance" || command === "localMaintenance") {
-      maintenance = on;
+      const mt = client.maintenance;
+      if (mt.timer) {
+        clearTimeout(mt.timer);
+        mt.timer = null;
+      }
+      mt.active = on;
+      mt.timed = false;
+      mt.endsAt = null;
+      mt.duration = null;
+      mt.locked = on;
 
-      await client.user.setPresence({
-        status: on ? "idle" : "online",
-        activities: [{
-          name: on ? "🚧 Maintenance" : "Skycord",
-          type: 0
-        }]
-      });
+      await client.syncPresence();
 
       return res.json({ ok: true, success: true, command });
     }
@@ -88,28 +126,25 @@ controlRoute.post("/", async (req, res) => {
     if (command === "stopservices" || command === "stopServices") {
       servicesStopped = on;
 
-      await client.user.setPresence({
-        status: on ? "dnd" : "online",
-        activities: [{
-          name: on ? "⛔ Disabled" : "Skycord",
-          type: 0
-        }]
-      });
+      await client.syncPresence();
 
       return res.json({ ok: true, success: true, command });
     }
 
     if (command === "startservices" || command === "startServices") {
-      maintenance = false;
+      const mt = client.maintenance;
+      if (mt.timer) {
+        clearTimeout(mt.timer);
+        mt.timer = null;
+      }
+      mt.active = false;
+      mt.timed = false;
+      mt.endsAt = null;
+      mt.duration = null;
+      mt.locked = false;
       servicesStopped = false;
 
-      await client.user.setPresence({
-        status: "online",
-        activities: [{
-          name: "Skycord",
-          type: 0
-        }]
-      });
+      await client.syncPresence();
 
       return res.json({ ok: true, success: true, command });
     }
@@ -128,7 +163,17 @@ controlRoute.post("/", async (req, res) => {
         ok: true,
         success: true,
         command,
-        state: { maintenance, servicesStopped, prefix: client.PREFIX }
+        state: {
+          maintenance: client.isMaintenanceActive(),
+          localMaintenance: client.isMaintenanceActive(),
+          globalMaintenance: false,
+          maintenanceLocked: !!client.maintenance.locked,
+          maintenanceTimed: !!client.maintenance.timed,
+          maintenanceEndsAt: client.maintenance.endsAt,
+          maintenanceDuration: client.maintenance.duration,
+          servicesStopped,
+          prefix: client.PREFIX
+        }
       });
     }
 
@@ -190,22 +235,31 @@ MESSAGE HANDLER
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
 
-  if (maintenance && message.author.id !== client.OWNER_ID) {
-    return message.reply("🚧 Skycord is under maintenance.");
-  }
-
   if (servicesStopped && message.author.id !== client.OWNER_ID) {
     return;
   }
 
-  if (!message.content.startsWith(client.PREFIX)) return;
+  const prefixed = message.content.startsWith(client.PREFIX);
+  const args = prefixed ? message.content.slice(client.PREFIX.length).trim().split(/ +/) : [];
+  const commandName = prefixed ? args.shift()?.toLowerCase() : '';
 
-  const args = message.content
-    .slice(client.PREFIX.length)
-    .trim()
-    .split(/ +/);
+  // Maintenance check — only owner "mt off" is seen; all other commands are blocked
+  if (client.isMaintenanceActive()) {
+    const mt = client.maintenance;
+    const isOwner = message.author.id === client.OWNER_ID;
+    const isMtOff = prefixed && commandName === 'mt' && args[0]?.toLowerCase() === 'off';
 
-  const commandName = args.shift()?.toLowerCase();
+    if (!(isOwner && isMtOff)) {
+      if (!prefixed) return;
+      const endLine = mt.timed && mt.endsAt
+        ? `\n⏱️ Maintenance ends <t:${Math.floor(mt.endsAt / 1000)}:f> (<t:${Math.floor(mt.endsAt / 1000)}:R>)`
+        : '';
+      return message.reply(`Message not Delivered - Maintenance Mode On${endLine}`);
+    }
+  }
+
+  if (!prefixed) return;
+
   const command = client.commands.get(commandName);
 
   if (!command) return;
@@ -326,8 +380,10 @@ if (BOOTLOADER_URL) {
         body: JSON.stringify({
           id: "skycord",
           name: "SkyCord",
-          status: servicesStopped ? "dnd" : maintenance ? "maintenance" : "online",
-          maintenance,
+          status: servicesStopped ? "dnd" : client.isMaintenanceActive() ? "maintenance" : "online",
+          maintenance: client.isMaintenanceActive(),
+          maintenanceEndsAt: client.maintenance.endsAt,
+          maintenanceLocked: !!client.maintenance.locked,
           servicesStopped,
           prefix: client.PREFIX,
           ping: client.ws.ping,

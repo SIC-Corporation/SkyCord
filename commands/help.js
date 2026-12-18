@@ -42,6 +42,13 @@ module.exports = {
             '`sd.staffend <callId>` — Force-end any call',
             '`sd.calls` — List all active calls',
           ].join('\n'),
+        },
+        {
+          name: '🔧 Maintenance (Owner Only)',
+          value: [
+            '`sd.mt on/off` — Toggle maintenance mode',
+            '`sd.tm <time> on/off` — Timed maintenance (e.g. `sd.tm 5m on`)',
+          ].join('\n'),
         }
       )
       .setFooter({ text: 'SkyCord — Skype on Discord' })
